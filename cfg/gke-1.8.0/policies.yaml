@@ -11,18 +11,12 @@ groups:
       - id: 4.1.1
         text: "Ensure that the cluster-admin role is only used where required (Automated)"
         audit: |
-          kubectl get clusterrolebindings -o json | jq -r '
-            [
-              .items[]
-              | select(.roleRef.name == "cluster-admin")
-              | .subjects[]?
-              | select(.kind != "Group" or .name != "system:masters")
-            ]
-            | if length == 0
-              then "NO_CLUSTER_ADMIN_BINDINGS"
-              else "FOUND_CLUSTER_ADMIN_BINDING"
-              end
-          '
+          count=$(kube-bench-paginate.sh count '.items[] | select(.roleRef.name == "cluster-admin") | .subjects[]? | select(.kind != "Group" or .name != "system:masters")' clusterrolebindings) || exit 1
+          if [ "$count" -gt 0 ]; then
+            echo "FOUND_CLUSTER_ADMIN_BINDING"
+          else
+            echo "NO_CLUSTER_ADMIN_BINDINGS"
+          fi
         tests:
           test_items:
             - flag: "NO_CLUSTER_ADMIN_BINDINGS"
@@ -48,13 +42,7 @@ groups:
       - id: 4.1.2
         text: "Minimize access to secrets (Automated)"
         audit: |
-          count=$(kubectl get roles --all-namespaces -o json | jq '
-            .items[]
-            | select(.rules[]?
-              | (.resources[]? == "secrets")
-              and ((.verbs[]? == "get") or (.verbs[]? == "list") or (.verbs[]? == "watch"))
-            )' | wc -l)
-
+          count=$(kube-bench-paginate.sh count '.items[] | select(.rules[]? | (.resources[]? == "secrets") and ((.verbs[]? == "get") or (.verbs[]? == "list") or (.verbs[]? == "watch")))' roles) || exit 1
           if [ "$count" -gt 0 ]; then
             echo "SECRETS_ACCESS_FOUND"
           fi
@@ -69,18 +57,7 @@ groups:
       - id: 4.1.3
         text: "Minimize wildcard use in Roles and ClusterRoles (Automated)"
         audit: |
-          wildcards=$(kubectl get roles --all-namespaces -o json | jq '
-            .items[] | select(
-              .rules[]? | (.verbs[]? == "*" or .resources[]? == "*" or .apiGroups[]? == "*")
-            )' | wc -l)
-
-          wildcards_clusterroles=$(kubectl get clusterroles -o json | jq '
-            .items[] | select(
-              .rules[]? | (.verbs[]? == "*" or .resources[]? == "*" or .apiGroups[]? == "*")
-            )' | wc -l)
-
-          total=$((wildcards + wildcards_clusterroles))
-
+          total=$(kube-bench-paginate.sh count '.items[] | select(.rules[]? | (.verbs[]? == "*" or .resources[]? == "*" or .apiGroups[]? == "*"))' roles clusterroles) || exit 1
           if [ "$total" -gt 0 ]; then
             echo "wildcards_present"
           fi
@@ -96,16 +73,12 @@ groups:
       - id: 4.1.4
         text: "Ensure that default service accounts are not actively used (Automated)"
         audit: |
-          echo "🔹 Default Service Accounts with automountServiceAccountToken enabled:"
-          default_sa_count=$(kubectl get serviceaccounts --all-namespaces -o json | jq '
-            [.items[] | select(.metadata.name == "default" and (.automountServiceAccountToken != false))] | length')
+          default_sa_count=$(kube-bench-paginate.sh count '.items[] | select(.automountServiceAccountToken != false)' 'serviceaccounts?fieldSelector=metadata.name%3Ddefault') || exit 1
           if [ "$default_sa_count" -gt 0 ]; then
             echo "default_sa_not_auto_mounted"
           fi
 
-          echo "\n🔹 Pods using default ServiceAccount:"
-          pods_using_default_sa=$(kubectl get pods --all-namespaces -o json | jq '
-            [.items[] | select(.spec.serviceAccountName == "default")] | length')
+          pods_using_default_sa=$(kube-bench-paginate.sh count '.items[] | select(.spec.serviceAccountName == "default")' pods) || exit 1
           if [ "$pods_using_default_sa" -gt 0 ]; then
             echo "default_sa_used_in_pods"
           fi
@@ -127,10 +100,7 @@ groups:
       - id: 4.1.5
         text: "Ensure that Service Account Tokens are only mounted where necessary (Automated)"
         audit: |
-          echo "🔹 Pods with automountServiceAccountToken enabled:"
-          pods_with_token_mount=$(kubectl get pods --all-namespaces -o json | jq '
-            [.items[] | select(.spec.automountServiceAccountToken != false)] | length')
-
+          pods_with_token_mount=$(kube-bench-paginate.sh count '.items[] | select(.spec.automountServiceAccountToken != false)' pods) || exit 1
           if [ "$pods_with_token_mount" -gt 0 ]; then
             echo "automountServiceAccountToken"
           fi
@@ -146,8 +116,9 @@ groups:
       - id: 4.1.6
         text: "Avoid use of system:masters group (Automated)"
         audit: |
+          csrs=$(kube-bench-paginate.sh values '.items[].metadata.name' certificatesigningrequests) || exit 1
           found=0
-          for csr in $(kubectl get csr -o name 2>/dev/null | sed 's|^.*/||'); do
+          for csr in $csrs; do
             req=$(kubectl get csr "$csr" -o jsonpath='{.spec.request}' 2>/dev/null)
             [ -z "$req" ] && continue
             if echo "$req" | base64 -d 2>/dev/null | openssl req -noout -text 2>/dev/null | grep -q 'O = system:masters'; then
@@ -180,26 +151,12 @@ groups:
       - id: 4.1.8
         text: "Avoid bindings to system:anonymous (Automated)"
         audit: |
-          # Flags any ClusterRoleBinding/RoleBinding that targets the user "system:anonymous".
-          # Prints "NO_ANONYMOUS_BINDINGS" when none are found.
-          (
-            kubectl get clusterrolebindings -o json | jq -r '
-              .items[]
-              | select((.subjects | length) > 0)
-              | select(any(.subjects[]?;
-                  .kind=="User" and .name=="system:anonymous"
-                ))
-              | "FOUND_ANONYMOUS:ClusterRoleBinding:\(.metadata.name):ROLE=\(.roleRef.kind)/\(.roleRef.name)"
-            ';
-            kubectl get rolebindings -A -o json | jq -r '
-              .items[]
-              | select((.subjects | length) > 0)
-              | select(any(.subjects[]?;
-                  .kind=="User" and .name=="system:anonymous"
-                ))
-              | "FOUND_ANONYMOUS:RoleBinding:\(.metadata.namespace):\(.metadata.name):ROLE=\(.roleRef.kind)/\(.roleRef.name)"
-            '
-          ) | (grep -q '^FOUND_ANONYMOUS:' && cat || echo 'NO_ANONYMOUS_BINDINGS')
+          bindings=$(kube-bench-paginate.sh values '.items[] | select(.kind != "ClusterRoleBinding" or (true)) | select(any(.subjects[]?; .kind == "User" and .name == "system:anonymous")) | "FOUND_ANONYMOUS:\(.kind):\(if .kind == "RoleBinding" then .metadata.namespace + ":" else "" end)\(.metadata.name):ROLE=\(.roleRef.kind)/\(.roleRef.name)"' clusterrolebindings rolebindings) || exit 1
+          if [ -n "$bindings" ]; then
+            printf '%s\n' "$bindings"
+          else
+            echo "NO_ANONYMOUS_BINDINGS"
+          fi
         tests:
           test_items:
             - flag: "NO_ANONYMOUS_BINDINGS"
@@ -226,27 +183,12 @@ groups:
       - id: 4.1.9
         text: "Avoid non-default bindings to system:unauthenticated (Automated)"
         audit: |
-          # Flags any non-default binding to the group "system:unauthenticated".
-          # Prints "NO_NON_DEFAULT_UNAUTH_BINDINGS" when none are found.
-          (
-            kubectl get clusterrolebindings -o json | jq -r '
-              .items[]
-              | select(.metadata.name != "system:public-info-viewer")
-              | select((.subjects | length) > 0)
-              | select(any(.subjects[]?;
-                  .kind=="Group" and .name=="system:unauthenticated"
-                ))
-              | "FOUND_UNAUTH:ClusterRoleBinding:\(.metadata.name):ROLE=\(.roleRef.kind)/\(.roleRef.name)"
-            ';
-            kubectl get rolebindings -A -o json | jq -r '
-              .items[]
-              | select((.subjects | length) > 0)
-              | select(any(.subjects[]?;
-                  .kind=="Group" and .name=="system:unauthenticated"
-                ))
-              | "FOUND_UNAUTH:RoleBinding:\(.metadata.namespace):\(.metadata.name):ROLE=\(.roleRef.kind)/\(.roleRef.name)"
-            '
-          ) | (grep -q "^FOUND_UNAUTH:" && cat || echo "NO_NON_DEFAULT_UNAUTH_BINDINGS")
+          bindings=$(kube-bench-paginate.sh values '.items[] | select(.kind != "ClusterRoleBinding" or (.metadata.name != "system:public-info-viewer")) | select(any(.subjects[]?; .kind == "Group" and .name == "system:unauthenticated")) | "FOUND_UNAUTH:\(.kind):\(if .kind == "RoleBinding" then .metadata.namespace + ":" else "" end)\(.metadata.name):ROLE=\(.roleRef.kind)/\(.roleRef.name)"' clusterrolebindings rolebindings) || exit 1
+          if [ -n "$bindings" ]; then
+            printf '%s\n' "$bindings"
+          else
+            echo "NO_NON_DEFAULT_UNAUTH_BINDINGS"
+          fi
         tests:
           test_items:
             - flag: "NO_NON_DEFAULT_UNAUTH_BINDINGS"
@@ -275,28 +217,12 @@ groups:
       - id: 4.1.10
         text: "Avoid non-default bindings to system:authenticated (Automated)"
         audit: |
-          # Flags any non-default binding to the group "system:authenticated".
-          # Allowed defaults (CRB): system:basic-user, system:discovery
-          # Prints "NO_NON_DEFAULT_AUTH_BINDINGS" when none are found.
-          (
-            kubectl get clusterrolebindings -o json | jq -r '
-              .items[]
-              | select((.metadata.name != "system:basic-user") and (.metadata.name != "system:discovery"))
-              | select((.subjects | length) > 0)
-              | select(any(.subjects[]?;
-                  .kind=="Group" and .name=="system:authenticated"
-                ))
-              | "FOUND_AUTH:ClusterRoleBinding:\(.metadata.name):ROLE=\(.roleRef.kind)/\(.roleRef.name)"
-            ';
-            kubectl get rolebindings -A -o json | jq -r '
-              .items[]
-              | select((.subjects | length) > 0)
-              | select(any(.subjects[]?;
-                  .kind=="Group" and .name=="system:authenticated"
-                ))
-              | "FOUND_AUTH:RoleBinding:\(.metadata.namespace):\(.metadata.name):ROLE=\(.roleRef.kind)/\(.roleRef.name)"
-            '
-          ) | (grep -q "^FOUND_AUTH:" && cat || echo "NO_NON_DEFAULT_AUTH_BINDINGS")
+          bindings=$(kube-bench-paginate.sh values '.items[] | select(.kind != "ClusterRoleBinding" or (.metadata.name != "system:basic-user" and .metadata.name != "system:discovery")) | select(any(.subjects[]?; .kind == "Group" and .name == "system:authenticated")) | "FOUND_AUTH:\(.kind):\(if .kind == "RoleBinding" then .metadata.namespace + ":" else "" end)\(.metadata.name):ROLE=\(.roleRef.kind)/\(.roleRef.name)"' clusterrolebindings rolebindings) || exit 1
+          if [ -n "$bindings" ]; then
+            printf '%s\n' "$bindings"
+          else
+            echo "NO_NON_DEFAULT_AUTH_BINDINGS"
+          fi
         tests:
           test_items:
             - flag: "NO_NON_DEFAULT_AUTH_BINDINGS"
@@ -350,25 +276,19 @@ groups:
       - id: 4.3.2
         text: "Ensure that all Namespaces have Network Policies defined (Automated)"
         audit: |
-          (kubectl get ns -o json; kubectl get networkpolicy -A -o json) \
-          | jq -rs '
-            (.[0].items | map(.metadata.name)
-             | map(select(.!="kube-system" and .!="kube-public" and .!="kube-node-lease"))) as $ns
-            |
-            ( (.[1].items // [])
-              | sort_by(.metadata.namespace)
-              | group_by(.metadata.namespace)
-              | map({key: .[0].metadata.namespace, value: length})
-              | from_entries
-            ) as $np
-            |
-            [ $ns[] | select( ($np[.] // 0) == 0 ) ] as $missing
-            |
-            if ($missing|length)>0
-            then ($missing[] | "FOUND_NAMESPACE_WITHOUT_NETWORKPOLICY:"+.)
-            else "ALL_NAMESPACES_HAVE_NETWORK_POLICIES"
-            end
-          '
+          namespaces=$(kube-bench-paginate.sh values '.items[].metadata.name | select(. != "kube-system" and . != "kube-public" and . != "kube-node-lease")' namespaces) || exit 1
+          policy_namespaces=$(kube-bench-paginate.sh values '.items | map(.metadata.namespace) | unique[]' networkpolicies) || exit 1
+          missing=$(printf '%s\n' "$namespaces" | while IFS= read -r ns; do
+            [ -n "$ns" ] || continue
+            if ! printf '%s\n' "$policy_namespaces" | grep -Fxq -- "$ns"; then
+              printf '%s\n' "$ns"
+            fi
+          done)
+          if [ -n "$missing" ]; then
+            printf '%s\n' "$missing" | sed 's/^/FOUND_NAMESPACE_WITHOUT_NETWORKPOLICY:/'
+          else
+            echo "ALL_NAMESPACES_HAVE_NETWORK_POLICIES"
+          fi
         tests:
           test_items:
             - flag: "ALL_NAMESPACES_HAVE_NETWORK_POLICIES"
@@ -388,7 +308,7 @@ groups:
       - id: 4.4.1
         text: "Prefer using secrets as files over secrets as environment variables (Automated)"
         audit: |
-          output=$(kubectl get all --all-namespaces -o jsonpath='{range .items[?(@..secretKeyRef)]} {.kind} {.metadata.name} {"\n"}{end}')
+          output=$(kube-bench-paginate.sh values '.items[] | select(any(.. | objects; has("secretKeyRef"))) | " \(.kind) \(.metadata.name) "' all) || exit 1
           if [ -z "$output" ]; then echo "NO_ENV_SECRET_REFERENCES"; else echo "ENV_SECRET_REFERENCES_FOUND"; fi
         tests:
           test_items:

@@ -95,7 +95,8 @@ groups:
       - id: 5.2.3
         text: "Minimize the admission of containers wishing to share the host process ID namespace (Automated)"
         audit: |
-          kubectl get psp -o json | jq .items[] | jq -r 'select((.spec.hostPID == null) or (.spec.hostPID == false))' | jq .metadata.name | wc -l | xargs -I {} echo '--count={}'
+          count=$(kube-bench-paginate.sh count '.items[] | select((.spec.hostPID == null) or (.spec.hostPID == false))' podsecuritypolicies) || exit 1
+          printf -- '--count=%s\n' "$count"
         tests:
           bin_op: or
           test_items:
@@ -113,7 +114,8 @@ groups:
       - id: 5.2.4
         text: "Minimize the admission of containers wishing to share the host IPC namespace (Automated)"
         audit: |
-          kubectl get psp -o json | jq .items[] | jq -r 'select((.spec.hostIPC == null) or (.spec.hostIPC == false))' | jq .metadata.name | wc -l | xargs -I {} echo '--count={}'
+          count=$(kube-bench-paginate.sh count '.items[] | select((.spec.hostIPC == null) or (.spec.hostIPC == false))' podsecuritypolicies) || exit 1
+          printf -- '--count=%s\n' "$count"
         tests:
           bin_op: or
           test_items:
@@ -131,7 +133,8 @@ groups:
       - id: 5.2.5
         text: "Minimize the admission of containers wishing to share the host network namespace (Automated)"
         audit: |
-          kubectl get psp -o json | jq .items[] | jq -r 'select((.spec.hostNetwork == null) or (.spec.hostNetwork == false))' | jq .metadata.name | wc -l | xargs -I {} echo '--count={}'
+          count=$(kube-bench-paginate.sh count '.items[] | select((.spec.hostNetwork == null) or (.spec.hostNetwork == false))' podsecuritypolicies) || exit 1
+          printf -- '--count=%s\n' "$count"
         tests:
           bin_op: or
           test_items:
@@ -149,7 +152,8 @@ groups:
       - id: 5.2.6
         text: "Minimize the admission of containers with allowPrivilegeEscalation (Automated)"
         audit: |
-          kubectl get psp -o json | jq .items[] | jq -r 'select((.spec.allowPrivilegeEscalation == null) or (.spec.allowPrivilegeEscalation == false))' | jq .metadata.name | wc -l | xargs -I {} echo '--count={}'
+          count=$(kube-bench-paginate.sh count '.items[] | select((.spec.allowPrivilegeEscalation == null) or (.spec.allowPrivilegeEscalation == false))' podsecuritypolicies) || exit 1
+          printf -- '--count=%s\n' "$count"
         tests:
           bin_op: or
           test_items:
@@ -303,18 +307,12 @@ groups:
       - id: 5.7.4
         text: "The default namespace should not be used (Automated)"
         audit: |
-          #!/bin/bash
-          set -eE
-          handle_error() {
-              echo "false"
-          }
-          trap 'handle_error' ERR
-          count=$(kubectl get all -n default -o json | jq .items[] | jq -r 'select((.metadata.name!="kubernetes"))' | jq .metadata.name | wc -l)
-          if [[ ${count} -gt 0 ]]; then
-              echo "false"
-              exit
+          count=$(kube-bench-paginate.sh count '.items[] | select(.metadata.name != "kubernetes")' all/default) || exit 1
+          if [ "$count" -gt 0 ]; then
+            echo "false"
+          else
+            echo "true"
           fi
-          echo "true"
         tests:
           bin_op: or
           test_items:

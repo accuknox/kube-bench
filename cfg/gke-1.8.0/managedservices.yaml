@@ -481,12 +481,23 @@ groups:
       - id: 5.6.7
         text: "Ensure use of Google-managed SSL Certificates (Automated)"
         audit: |
-          svc_json="$(kubectl get svc -A -o json 2>/dev/null                || echo '{"items":[],"__err":"SVC_FORBIDDEN"}')"
-          ing_json="$(kubectl get ingress -A -o json 2>/dev/null            || echo '{"items":[],"__err":"INGRESS_FORBIDDEN"}')"
-          mc_json ="$(kubectl get managedcertificates -A -o json 2>/dev/null || echo '{"items":[],"__err":"MC_FORBIDDEN"}')"
+          svc_items=$(kube-bench-paginate.sh values '
+            .items[] | select(.spec.type == "LoadBalancer")
+            | {metadata: {namespace: .metadata.namespace, name: .metadata.name}, spec: {type: .spec.type}}
+          ' services) || { echo "ERROR_KUBECTL_LIST:SVC_FORBIDDEN"; exit 1; }
+          ing_items=$(kube-bench-paginate.sh values '
+            .items[] | {metadata: {namespace: .metadata.namespace, name: .metadata.name,
+              annotations: {"networking.gke.io/managed-certificates": .metadata.annotations."networking.gke.io/managed-certificates"}}}
+          ' ingresses) || { echo "ERROR_KUBECTL_LIST:INGRESS_FORBIDDEN"; exit 1; }
+          mc_items=$(kube-bench-paginate.sh values '
+            .items[] | {metadata: {namespace: .metadata.namespace, name: .metadata.name}}
+          ' managedcertificates) || { echo "ERROR_KUBECTL_LIST:MC_FORBIDDEN"; exit 1; }
 
-          printf '%s\n%s\n%s\n' "$svc_json" "$ing_json" "$mc_json" \
-          | jq -rs '
+          {
+            printf '%s\n' "$svc_items" | jq -s '{items: .}'
+            printf '%s\n' "$ing_items" | jq -s '{items: .}'
+            printf '%s\n' "$mc_items" | jq -s '{items: .}'
+          } | jq -rs '
             (.[0] // {}) as $svcsRaw |
             (.[1] // {}) as $ingsRaw |
             (.[2] // {}) as $mcsRaw |

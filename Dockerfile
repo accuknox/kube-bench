@@ -33,6 +33,7 @@ COPY --from=build /go/bin/kube-bench /usr/local/bin/kube-bench
 COPY entrypoint.sh .
 COPY cfg/ cfg/
 COPY helper_scripts/check_files_owner_in_dir.sh /go/bin/
+COPY helper_scripts/kube-bench-paginate.sh /usr/local/bin/
 RUN chmod a+x /go/bin/check_files_owner_in_dir.sh
 ENTRYPOINT ["./entrypoint.sh"]
 CMD ["install"]

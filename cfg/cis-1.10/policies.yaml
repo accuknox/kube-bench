@@ -11,7 +11,8 @@ groups:
       - id: 5.1.1
         text: "Ensure that the cluster-admin role is only used where required (Automated)"
         audit: |
-          kubectl get clusterrolebindings -o=custom-columns=NAME:.metadata.name,ROLE:.roleRef.name,SUBJECT:.subjects[*].name --no-headers | while read -r role_name role_binding subject
+          rows=$(kube-bench-paginate.sh values '.items[] | [.metadata.name, .roleRef.name, (.subjects // [] | map(.name) | if length == 0 then "<none>" else join(",") end)] | map(if . == null then "<none>" else tostring end) | @tsv' clusterrolebindings) || exit 1
+          printf '%s\n' "$rows" | sed '/^$/d' | while read -r role_name role_binding subject
           do
             if [[ "${role_name}" != "cluster-admin" && "${role_binding}" == "cluster-admin" ]]; then
               is_compliant="false"
@@ -52,7 +53,8 @@ groups:
         text: "Minimize wildcard use in Roles and ClusterRoles (Automated)"
         audit: |
           # Check Roles
-          kubectl get roles --all-namespaces -o custom-columns=ROLE_NAMESPACE:.metadata.namespace,ROLE_NAME:.metadata.name --no-headers | while read -r role_namespace role_name
+          rows=$(kube-bench-paginate.sh values '.items[] | [.metadata.namespace, .metadata.name] | map(if . == null then "<none>" else tostring end) | @tsv' roles) || exit 1
+          printf '%s\n' "$rows" | sed '/^$/d' | while read -r role_namespace role_name
           do
             role_rules=$(kubectl get role -n "${role_namespace}" "${role_name}" -o=json | jq -c '.rules')
             if echo "${role_rules}" | grep -q "\[\"\*\"\]"; then
@@ -64,7 +66,8 @@ groups:
           done
 
           # Check ClusterRoles
-          kubectl get clusterroles -o custom-columns=CLUSTERROLE_NAME:.metadata.name --no-headers | while read -r clusterrole_name
+          rows=$(kube-bench-paginate.sh values '.items[] | [.metadata.name] | map(if . == null then "<none>" else tostring end) | @tsv' clusterroles) || exit 1
+          printf '%s\n' "$rows" | sed '/^$/d' | while read -r clusterrole_name
           do
             clusterrole_rules=$(kubectl get clusterrole "${clusterrole_name}" -o=json | jq -c '.rules')
             if echo "${clusterrole_rules}" | grep -q "\[\"\*\"\]"; then
@@ -111,7 +114,8 @@ groups:
       - id: 5.1.5
         text: "Ensure that default service accounts are not actively used (Automated)"
         audit: |
-          kubectl get serviceaccount --all-namespaces --field-selector metadata.name=default -o=json | jq -r '.items[] | " namespace: \(.metadata.namespace), kind: \(.kind), name: \(.metadata.name), automountServiceAccountToken: \(.automountServiceAccountToken | if . == null then "notset" else . end )"' | xargs -L 1
+          accounts=$(kube-bench-paginate.sh values '.items[] | " namespace: \(.metadata.namespace), kind: \(.kind), name: \(.metadata.name), automountServiceAccountToken: \(.automountServiceAccountToken | if . == null then "notset" else . end )"' 'serviceaccounts?fieldSelector=metadata.name%3Ddefault') || exit 1
+          printf '%s\n' "$accounts" | sed '/^$/d' | xargs -L 1
         use_multiple_values: true
         tests:
           test_items:
@@ -130,7 +134,8 @@ groups:
       - id: 5.1.6
         text: "Ensure that Service Account Tokens are only mounted where necessary (Automated)"
         audit: |
-          kubectl get pods --all-namespaces -o custom-columns=POD_NAMESPACE:.metadata.namespace,POD_NAME:.metadata.name,POD_SERVICE_ACCOUNT:.spec.serviceAccount,POD_IS_AUTOMOUNTSERVICEACCOUNTTOKEN:.spec.automountServiceAccountToken --no-headers | while read -r pod_namespace pod_name pod_service_account pod_is_automountserviceaccounttoken
+          rows=$(kube-bench-paginate.sh values '.items[] | [.metadata.namespace, .metadata.name, .spec.serviceAccount, .spec.automountServiceAccountToken] | map(if . == null then "<none>" else tostring end) | @tsv' pods) || exit 1
+          printf '%s\n' "$rows" | sed '/^$/d' | while read -r pod_namespace pod_name pod_service_account pod_is_automountserviceaccounttoken
           do
             # Retrieve automountServiceAccountToken's value for ServiceAccount and Pod, set to notset if null or <none>.
             svacc_is_automountserviceaccounttoken=$(kubectl get serviceaccount -n "${pod_namespace}" "${pod_service_account}" -o json | jq -r '.automountServiceAccountToken' | sed -e 's/<none>/notset/g' -e 's/null/notset/g')
@@ -223,7 +228,8 @@ groups:
       - id: 5.2.2
         text: "Minimize the admission of privileged containers (Manual)"
         audit: |
-          kubectl get pods --all-namespaces -o custom-columns=POD_NAME:.metadata.name,POD_NAMESPACE:.metadata.namespace --no-headers | while read -r pod_name pod_namespace
+          rows=$(kube-bench-paginate.sh values '.items[] | [.metadata.name, .metadata.namespace] | map(if . == null then "<none>" else tostring end) | @tsv' pods) || exit 1
+          printf '%s\n' "$rows" | sed '/^$/d' | while read -r pod_name pod_namespace
           do
             # Retrieve container(s) for each Pod.
             kubectl get pod "${pod_name}" --namespace "${pod_namespace}" -o json | jq -c '.spec.containers[]' | while read -r container
@@ -257,7 +263,8 @@ groups:
       - id: 5.2.3
         text: "Minimize the admission of containers wishing to share the host process ID namespace (Manual)"
         audit: |
-          kubectl get pods --all-namespaces -o custom-columns=POD_NAME:.metadata.name,POD_NAMESPACE:.metadata.namespace --no-headers | while read -r pod_name pod_namespace
+          rows=$(kube-bench-paginate.sh values '.items[] | [.metadata.name, .metadata.namespace] | map(if . == null then "<none>" else tostring end) | @tsv' pods) || exit 1
+          printf '%s\n' "$rows" | sed '/^$/d' | while read -r pod_name pod_namespace
           do
             # Retrieve spec.hostPID for each pod.
             pod_hostpid=$(kubectl get pod "${pod_name}" --namespace "${pod_namespace}" -o jsonpath='{.spec.hostPID}' 2>/dev/null)
@@ -286,7 +293,8 @@ groups:
       - id: 5.2.4
         text: "Minimize the admission of containers wishing to share the host IPC namespace (Manual)"
         audit: |
-          kubectl get pods --all-namespaces -o custom-columns=POD_NAME:.metadata.name,POD_NAMESPACE:.metadata.namespace --no-headers | while read -r pod_name pod_namespace
+          rows=$(kube-bench-paginate.sh values '.items[] | [.metadata.name, .metadata.namespace] | map(if . == null then "<none>" else tostring end) | @tsv' pods) || exit 1
+          printf '%s\n' "$rows" | sed '/^$/d' | while read -r pod_name pod_namespace
           do
             # Retrieve spec.hostIPC for each pod.
             pod_hostipc=$(kubectl get pod "${pod_name}" --namespace "${pod_namespace}" -o jsonpath='{.spec.hostIPC}' 2>/dev/null)
@@ -315,7 +323,8 @@ groups:
       - id: 5.2.5
         text: "Minimize the admission of containers wishing to share the host network namespace (Manual)"
         audit: |
-          kubectl get pods --all-namespaces -o custom-columns=POD_NAME:.metadata.name,POD_NAMESPACE:.metadata.namespace --no-headers | while read -r pod_name pod_namespace
+          rows=$(kube-bench-paginate.sh values '.items[] | [.metadata.name, .metadata.namespace] | map(if . == null then "<none>" else tostring end) | @tsv' pods) || exit 1
+          printf '%s\n' "$rows" | sed '/^$/d' | while read -r pod_name pod_namespace
           do
             # Retrieve spec.hostNetwork for each pod.
             pod_hostnetwork=$(kubectl get pod "${pod_name}" --namespace "${pod_namespace}" -o jsonpath='{.spec.hostNetwork}' 2>/dev/null)
@@ -344,7 +353,8 @@ groups:
       - id: 5.2.6
         text: "Minimize the admission of containers with allowPrivilegeEscalation (Manual)"
         audit: |
-          kubectl get pods --all-namespaces -o custom-columns=POD_NAME:.metadata.name,POD_NAMESPACE:.metadata.namespace --no-headers | while read -r pod_name pod_namespace
+          rows=$(kube-bench-paginate.sh values '.items[] | [.metadata.name, .metadata.namespace] | map(if . == null then "<none>" else tostring end) | @tsv' pods) || exit 1
+          printf '%s\n' "$rows" | sed '/^$/d' | while read -r pod_name pod_namespace
           do
             # Retrieve container(s) for each Pod.
             kubectl get pod "${pod_name}" --namespace "${pod_namespace}" -o json | jq -c '.spec.containers[]' | while read -r container
@@ -395,7 +405,8 @@ groups:
       - id: 5.2.9
         text: "Minimize the admission of containers with added capabilities (Manual)"
         audit: |
-          kubectl get pods --all-namespaces -o custom-columns=POD_NAME:.metadata.name,POD_NAMESPACE:.metadata.namespace --no-headers | while read -r pod_name pod_namespace
+          rows=$(kube-bench-paginate.sh values '.items[] | [.metadata.name, .metadata.namespace] | map(if . == null then "<none>" else tostring end) | @tsv' pods) || exit 1
+          printf '%s\n' "$rows" | sed '/^$/d' | while read -r pod_name pod_namespace
           do
             # Retrieve container(s) for each Pod.
             kubectl get pod "${pod_name}" --namespace "${pod_namespace}" -o json | jq -c '.spec.containers[]' | while read -r container
