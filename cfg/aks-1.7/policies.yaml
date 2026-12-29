@@ -11,13 +11,10 @@ groups:
       - id: 4.1.1
         text: "Ensure that the cluster-admin role is only used where required (Automated)"
         audit: |
-          kubectl get clusterrolebindings -o json | jq -r '
-            .items[]
-            | select(.roleRef.name == "cluster-admin")
-            | .subjects[]?
-            | select(.kind != "Group" or (.name != "system:masters" and .name != "system:nodes"))
-            | "FOUND_CLUSTER_ADMIN_BINDING"
-          ' || echo "NO_CLUSTER_ADMIN_BINDINGS"
+          count=$(kube-bench-paginate.sh count '.items[] | select(.roleRef.name == "cluster-admin") | .subjects[]? | select(.kind != "Group" or (.name != "system:masters" and .name != "system:nodes"))' clusterrolebindings) || exit 1
+          if [ "$count" -gt 0 ]; then
+            echo "FOUND_CLUSTER_ADMIN_BINDING"
+          fi
         tests:
           test_items:
             - flag: "NO_CLUSTER_ADMIN_BINDINGS"
@@ -40,13 +37,7 @@ groups:
       - id: 4.1.2
         text: "Minimize access to secrets (Automated)"
         audit: |
-          count=$(kubectl get roles --all-namespaces -o json | jq '
-            .items[]
-            | select(.rules[]?
-              | (.resources[]? == "secrets")
-              and ((.verbs[]? == "get") or (.verbs[]? == "list") or (.verbs[]? == "watch"))
-            )' | wc -l)
-
+          count=$(kube-bench-paginate.sh count '.items[] | select(.rules[]? | (.resources[]? == "secrets") and ((.verbs[]? == "get") or (.verbs[]? == "list") or (.verbs[]? == "watch")))' roles) || exit 1
           if [ "$count" -gt 0 ]; then
             echo "SECRETS_ACCESS_FOUND"
           fi
@@ -63,18 +54,7 @@ groups:
       - id: 4.1.3
         text: "Minimize wildcard use in Roles and ClusterRoles (Automated)"
         audit: |
-          wildcards=$(kubectl get roles --all-namespaces -o json | jq '
-            .items[] | select(
-              .rules[]? | (.verbs[]? == "*" or .resources[]? == "*" or .apiGroups[]? == "*")
-            )' | wc -l)
-
-          wildcards_clusterroles=$(kubectl get clusterroles -o json | jq '
-            .items[] | select(
-              .rules[]? | (.verbs[]? == "*" or .resources[]? == "*" or .apiGroups[]? == "*")
-            )' | wc -l)
-
-          total=$((wildcards + wildcards_clusterroles))
-
+          total=$(kube-bench-paginate.sh count '.items[] | select(.rules[]? | (.verbs[]? == "*" or .resources[]? == "*" or .apiGroups[]? == "*"))' roles clusterroles) || exit 1
           if [ "$total" -gt 0 ]; then
             echo "wildcards_present"
           fi
@@ -92,15 +72,7 @@ groups:
       - id: 4.1.4
         text: "Minimize access to create pods (Automated)"
         audit: |
-          echo "🔹 Roles and ClusterRoles with 'create' access on 'pods':"
-          access=$(kubectl get roles,clusterroles -A -o json | jq '
-            [.items[] |
-              select(
-                .rules[]? |
-                (.resources[]? == "pods" and .verbs[]? == "create")
-              )
-            ] | length')
-
+          access=$(kube-bench-paginate.sh count '.items[] | select(.rules[]? | (.resources[]? == "pods" and .verbs[]? == "create"))' roles clusterroles) || exit 1
           if [ "$access" -gt 0 ]; then
             echo "pods_create_access"
           fi
@@ -124,16 +96,12 @@ groups:
       - id: 4.1.5
         text: "Ensure that default service accounts are not actively used (Automated)"
         audit: |
-          echo "🔹 Default Service Accounts with automountServiceAccountToken enabled:"
-          default_sa_count=$(kubectl get serviceaccounts --all-namespaces -o json | jq '
-            [.items[] | select(.metadata.name == "default" and (.automountServiceAccountToken != false))] | length')
+          default_sa_count=$(kube-bench-paginate.sh count '.items[] | select(.automountServiceAccountToken != false)' 'serviceaccounts?fieldSelector=metadata.name%3Ddefault') || exit 1
           if [ "$default_sa_count" -gt 0 ]; then
             echo "default_sa_not_auto_mounted"
           fi
 
-          echo "\n🔹 Pods using default ServiceAccount:"
-          pods_using_default_sa=$(kubectl get pods --all-namespaces -o json | jq '
-            [.items[] | select(.spec.serviceAccountName == "default")] | length')
+          pods_using_default_sa=$(kube-bench-paginate.sh count '.items[] | select(.spec.serviceAccountName == "default")' pods) || exit 1
           if [ "$pods_using_default_sa" -gt 0 ]; then
             echo "default_sa_used_in_pods"
           fi
@@ -154,10 +122,7 @@ groups:
       - id: 4.1.6
         text: "Ensure that Service Account Tokens are only mounted where necessary (Automated)"
         audit: |
-          echo "🔹 Pods with automountServiceAccountToken enabled:"
-          pods_with_token_mount=$(kubectl get pods --all-namespaces -o json | jq '
-            [.items[] | select(.spec.automountServiceAccountToken != false)] | length')
-
+          pods_with_token_mount=$(kube-bench-paginate.sh count '.items[] | select(.spec.automountServiceAccountToken != false)' pods) || exit 1
           if [ "$pods_with_token_mount" -gt 0 ]; then
             echo "automountServiceAccountToken"
           fi
@@ -185,8 +150,12 @@ groups:
       - id: 4.2.1
         text: "Minimize the admission of privileged containers (Automated)"
         audit: |
-          kubectl get pods --all-namespaces -o json | \
-            jq -r 'if any(.items[]?.spec.containers[]?; .securityContext?.privileged == true) then "PRIVILEGED_FOUND" else "NO_PRIVILEGED" end'
+          count=$(kube-bench-paginate.sh count '.items[]?.spec.containers[]? | select(.securityContext?.privileged == true)' pods) || exit 1
+          if [ "$count" -gt 0 ]; then
+            echo "PRIVILEGED_FOUND"
+          else
+            echo "NO_PRIVILEGED"
+          fi
         tests:
           test_items:
             - flag: "NO_PRIVILEGED"
@@ -208,8 +177,12 @@ groups:
       - id: 4.2.2
         text: "Minimize the admission of containers wishing to share the host process ID namespace (Automated)"
         audit: |
-          kubectl get pods --all-namespaces -o json | \
-            jq -r 'if any(.items[]?; .spec.hostPID == true) then "HOSTPID_FOUND" else "NO_HOSTPID" end'
+          count=$(kube-bench-paginate.sh count '.items[]? | select(.spec.hostPID == true)' pods) || exit 1
+          if [ "$count" -gt 0 ]; then
+            echo "HOSTPID_FOUND"
+          else
+            echo "NO_HOSTPID"
+          fi
         tests:
           test_items:
             - flag: "NO_HOSTPID"
@@ -231,7 +204,12 @@ groups:
       - id: 4.2.3
         text: "Minimize the admission of containers wishing to share the host IPC namespace (Automated)"
         audit: |
-          kubectl get pods --all-namespaces -o json | jq -r 'if any(.items[]?; .spec.hostIPC == true) then "HOSTIPC_FOUND" else "NO_HOSTIPC" end'
+          count=$(kube-bench-paginate.sh count '.items[]? | select(.spec.hostIPC == true)' pods) || exit 1
+          if [ "$count" -gt 0 ]; then
+            echo "HOSTIPC_FOUND"
+          else
+            echo "NO_HOSTIPC"
+          fi
         tests:
           test_items:
             - flag: "NO_HOSTIPC"
@@ -252,7 +230,12 @@ groups:
       - id: 4.2.4
         text: "Minimize the admission of containers wishing to share the host network namespace (Automated)"
         audit: |
-          kubectl get pods --all-namespaces -o json | jq -r 'if any(.items[]?; .spec.hostNetwork == true) then "HOSTNETWORK_FOUND" else "NO_HOSTNETWORK" end'
+          count=$(kube-bench-paginate.sh count '.items[]? | select(.spec.hostNetwork == true)' pods) || exit 1
+          if [ "$count" -gt 0 ]; then
+            echo "HOSTNETWORK_FOUND"
+          else
+            echo "NO_HOSTNETWORK"
+          fi
         tests:
           test_items:
             - flag: "NO_HOSTNETWORK"
@@ -273,8 +256,12 @@ groups:
       - id: 4.2.5
         text: "Minimize the admission of containers with allowPrivilegeEscalation (Automated)"
         audit: |
-          kubectl get pods --all-namespaces -o json | \
-            jq -r 'if any(.items[]?.spec.containers[]?; .securityContext?.allowPrivilegeEscalation == true) then "ALLOWPRIVILEGEESCALTION_FOUND" else "NO_ALLOWPRIVILEGEESCALTION" end'
+          count=$(kube-bench-paginate.sh count '.items[]?.spec.containers[]? | select(.securityContext?.allowPrivilegeEscalation == true)' pods) || exit 1
+          if [ "$count" -gt 0 ]; then
+            echo "ALLOWPRIVILEGEESCALTION_FOUND"
+          else
+            echo "NO_ALLOWPRIVILEGEESCALTION"
+          fi
         tests:
           test_items:
             - flag: "NO_ALLOWPRIVILEGEESCALTION"
@@ -311,10 +298,19 @@ groups:
       - id: 4.4.2
         text: "Ensure that all Namespaces have Network Policies defined (Automated)"
         audit: |
-          ns_without_np=$(comm -23 \
-            <(kubectl get ns -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | sort) \
-            <(kubectl get networkpolicy --all-namespaces -o jsonpath='{.items[*].metadata.namespace}' | tr ' ' '\n' | sort))
-          if [ -z "$ns_without_np" ]; then echo "ALL_NAMESPACES_HAVE_NETWORKPOLICIES"; else echo "MISSING_NETWORKPOLICIES"; fi
+          namespaces=$(kube-bench-paginate.sh values '.items[].metadata.name' namespaces) || exit 1
+          policy_namespaces=$(kube-bench-paginate.sh values '.items | map(.metadata.namespace) | unique[]' networkpolicies) || exit 1
+          missing=$(printf '%s\n' "$namespaces" | while IFS= read -r ns; do
+            [ -n "$ns" ] || continue
+            if ! printf '%s\n' "$policy_namespaces" | grep -Fxq -- "$ns"; then
+              printf '%s\n' "$ns"
+            fi
+          done)
+          if [ -n "$missing" ]; then
+            echo "MISSING_NETWORKPOLICIES"
+          else
+            echo "ALL_NAMESPACES_HAVE_NETWORKPOLICIES"
+          fi
         tests:
           test_items:
             - flag: "ALL_NAMESPACES_HAVE_NETWORKPOLICIES"
@@ -347,7 +343,7 @@ groups:
       - id: 4.5.1
         text: "Prefer using secrets as files over secrets as environment variables (Automated)"
         audit: |
-          output=$(kubectl get all --all-namespaces -o jsonpath='{range .items[?(@..secretKeyRef)]} {.kind} {.metadata.name} {"\n"}{end}')
+          output=$(kube-bench-paginate.sh values '.items[] | select(any(.. | objects; has("secretKeyRef"))) | " \(.kind) \(.metadata.name) "' all) || exit 1
           if [ -z "$output" ]; then echo "NO_ENV_SECRET_REFERENCES"; else echo "ENV_SECRET_REFERENCES_FOUND"; fi
         tests:
           test_items:
